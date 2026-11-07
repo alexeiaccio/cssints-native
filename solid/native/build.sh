@@ -1,5 +1,7 @@
 #!/bin/sh
 # Builds build/solid/libui.dylib: Clay, ThorVG's software raster and SDL3 behind the flat functions of ui.c.
+# ... and build/solid/libterm.dylib: the same declaration surface (a packed style, a text, the value channel) over the
+# terminal's cell grid instead: Clay + terminal/cells.c, render.c, measure.c and termbox2 (solid/native/term.c).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/build/solid"
