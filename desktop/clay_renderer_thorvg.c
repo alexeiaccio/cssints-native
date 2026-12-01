@@ -119,6 +119,14 @@ typedef struct {
         int32_t x, y, w, h;
         bool on;
     } damage;
+    // The nanoseconds the last frame spent in each phase, for the measurement ticket 0007: building the scene (a paint a
+    // command, text shaped by ThorVG at draw), the raster itself (tvg_canvas_draw), the sync, and the gradients' dither.
+    enum { CLAY_THORVG_BUILD, CLAY_THORVG_RASTER, CLAY_THORVG_SYNC, CLAY_THORVG_DITHER, CLAY_THORVG_PHASES };
+    uint64_t phase[CLAY_THORVG_PHASES];
+    // ... and how much of the build a backdrop's CPU blur was: the glass is a box blur over the target, inside the walk
+    uint64_t blur;
+    uint64_t shadow; // ... and how much of it the shadows were
+    uint64_t pass1;  // ... and the first pass of a cut frame (a backdrop), which draws inside the walk
 } Clay_ThorVGRendererData;
 
 // CSS sizes a box-shadow's blur as twice the gaussian's standard deviation; ThorVG takes sigma, in the scene's own
@@ -794,6 +802,11 @@ static void Clay_ThorVG_SetDamage(Clay_ThorVGRendererData *d, int32_t x, int32_t
  *  d->clear, clearing it first); false if the canvas could not sync its target. */
 static bool Clay_ThorVG_RenderClayCommands(Clay_ThorVGRendererData *d, Clay_RenderCommandArray *rcommands)
 {
+    memset(d->phase, 0, sizeof d->phase);
+    d->blur = 0;
+    d->shadow = 0;
+    d->pass1 = 0;
+    const uint64_t started = SDL_GetTicksNS();
     tvg_canvas_remove(d->canvas, NULL);
     // The damage box, before anything is added: ThorVG takes the viewport only on a synced canvas, and clips the draw
     // to it. A frame with no damage set draws the whole target, so the viewport has to be put back after a partial one.
@@ -906,7 +919,11 @@ static bool Clay_ThorVG_RenderClayCommands(Clay_ThorVGRendererData *d, Clay_Rend
         }
         Clay_RenderCommand *rcmd = Clay_RenderCommandArray_Get(rcommands, i);
         // a shadow of this element (css.shadow) goes before its first command, in the same scene as the command
-        Clay_ThorVG_DrawShadow(d, rcmd, into);
+        {
+            const uint64_t at = SDL_GetTicksNS();
+            Clay_ThorVG_DrawShadow(d, rcmd, into);
+            d->shadow += SDL_GetTicksNS() - at;
+        }
         // whole pixels, as Clay's SDL3 renderer
         const float x = (int)rcmd->boundingBox.x, y = (int)rcmd->boundingBox.y;
         const float w = (int)rcmd->boundingBox.width, h = (int)rcmd->boundingBox.height;
@@ -929,13 +946,19 @@ static bool Clay_ThorVG_RenderClayCommands(Clay_ThorVGRendererData *d, Clay_Rend
                 into = openParent[k];
             }
             openCount = 0;
+            const uint64_t pass1 = SDL_GetTicksNS();
             tvg_canvas_add(d->canvas, root);
             tvg_canvas_draw(d->canvas, d->clear);
             if (tvg_canvas_sync(d->canvas) != TVG_RESULT_SUCCESS) return false;
             // taken off the canvas so the second draw does not overdraw the blur with it; ThorVG's canvas owns it from
             // add to remove, so there is no reference of ours to release (tvg_paint_rel here is a double free)
             tvg_canvas_remove(d->canvas, root);
-            Clay_ThorVG_BlurBackdrop(d, rcmd, Clay_ThorVG_BackdropOf(d, rcmd->id));
+            d->pass1 += SDL_GetTicksNS() - pass1;
+            {
+                const uint64_t at = SDL_GetTicksNS();
+                Clay_ThorVG_BlurBackdrop(d, rcmd, Clay_ThorVG_BackdropOf(d, rcmd->id));
+                d->blur += SDL_GetTicksNS() - at;
+            }
             root = tvg_scene_new(), into = root;
             tvg_paint_scale(root, d->scale);
             for (int k = 0; k < reopened; k++) {
@@ -1083,11 +1106,18 @@ static bool Clay_ThorVG_RenderClayCommands(Clay_ThorVGRendererData *d, Clay_Rend
         into = openParent[openCount];
         map = openMap[openCount];
     }
+    d->phase[CLAY_THORVG_BUILD] = SDL_GetTicksNS() - started;
+    const uint64_t raster = SDL_GetTicksNS();
     tvg_canvas_add(d->canvas, root);
     // the second pass overdraws the first: it must not clear what the blur left there
     tvg_canvas_draw(d->canvas, d->cut ? false : d->clear);
+    d->phase[CLAY_THORVG_RASTER] = SDL_GetTicksNS() - raster;
+    const uint64_t sync = SDL_GetTicksNS();
     if (tvg_canvas_sync(d->canvas) != TVG_RESULT_SUCCESS) return false;
+    d->phase[CLAY_THORVG_SYNC] = SDL_GetTicksNS() - sync;
     // ... and last, in the buffer: the gradients' banding, where nothing but the raster is left to fix it
+    const uint64_t dither = SDL_GetTicksNS();
     Clay_ThorVG_DitherGradients(d);
+    d->phase[CLAY_THORVG_DITHER] = SDL_GetTicksNS() - dither;
     return true;
 }

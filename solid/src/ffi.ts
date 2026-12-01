@@ -40,6 +40,7 @@ const open = () =>
     ui_uploaded: { args: [], returns: T.i32 },
     ui_draw_ns: { args: [], returns: T.u64 },
     ui_target_pixels: { args: [], returns: T.i32 },
+    ui_phase_ns: { args: [T.i32], returns: T.u64 },
     ui_draw: { args: [], returns: T.void },
     ui_text_weight: { args: [T.f32], returns: T.void },
     ui_pixel: { args: [T.i32, T.i32], returns: T.u32 },
@@ -136,6 +137,8 @@ export const ui = {
   drawNs: () => lib().ui_draw_ns(),
   /** The target's pixels: what a whole frame is. */
   targetPixels: () => lib().ui_target_pixels(),
+  /** The nanoseconds one renderer phase (0 build, 1 raster, 2 sync, 3 dither) has taken over every draw. */
+  phaseNs: (which: number) => lib().ui_phase_ns(which),
   draw: () => lib().ui_draw(),
   /** How much thicker than ThorVG's own raster a text line is drawn, in Clay units (0: as is). */
   textWeight: (px: number) => lib().ui_text_weight(px),

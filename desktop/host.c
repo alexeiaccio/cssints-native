@@ -539,13 +539,24 @@ int main(int argc, char **argv)
 
         if (headless && click_x >= 0 && frame++ < (hold ? 2 : 3)) continue;
         if (headless && bench > 0) {
+            uint64_t phases[CLAY_THORVG_PHASES] = {0}, blurred = 0, shadows = 0, pass1 = 0;
             const Uint64 t0 = SDL_GetTicksNS();
             for (int i = 0; i < bench; i++) {
                 draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, (Clay_FrameRects){{{0, 0, 0, 0}}, 0});
+                for (int k = 0; k < CLAY_THORVG_PHASES; k++) phases[k] += tvg.phase[k];
+                blurred += tvg.blur;
+                shadows += tvg.shadow;
+                pass1 += tvg.pass1;
                 if (!thorvg) SDL_FlushRenderer(renderer);
             }
             printf("%s: %.3f ms a frame (%d frames, %dx%d)\n", raster,
                    (SDL_GetTicksNS() - t0) / 1e6 / bench, bench, APP_W, APP_H);
+            if (thorvg)
+                printf("  build %.3f (shadow %.3f, blur %.3f, pass1 %.3f), raster %.3f, sync %.3f, dither %.3f ms a frame\n",
+                       phases[CLAY_THORVG_BUILD] / 1e6 / bench, shadows / 1e6 / bench, blurred / 1e6 / bench,
+                       pass1 / 1e6 / bench,
+                       phases[CLAY_THORVG_RASTER] / 1e6 / bench, phases[CLAY_THORVG_SYNC] / 1e6 / bench,
+                       phases[CLAY_THORVG_DITHER] / 1e6 / bench);
         }
         if (headless) {
             SDL_Surface *got = thorvg ? SDL_CreateSurfaceFrom(tw, th, SDL_PIXELFORMAT_RGBA32, tvg_pixels, tw * 4)

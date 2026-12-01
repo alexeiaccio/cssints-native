@@ -113,6 +113,7 @@ static Clay_FrameRects drawn_damage = {{{0, 0, 0, 0}}, 0};
 static int drawn_once, drawn_effects;
 static long uploaded_pixels;
 static Uint64 draw_ns; // the raster of every ui_draw so far: the number a partial frame is measured by
+static uint64_t phase_ns[7]; // the renderer's four phases and the backdrop blur, summed over every draw (ticket 0007)
 
 // the element names of the frame, by Clay's 32-bit id: `ui_dump_json` turns a command's id back into the page's id
 // string, and a text's node is where its alignment and wrap are kept (Clay's text command carries the colour and the
@@ -807,6 +808,10 @@ int ui_uploaded(void) { return (int)uploaded_pixels; }
 /** The nanoseconds the raster of every ui_draw so far took (the blur, the viewport and the pixels; not the present). */
 uint64_t ui_draw_ns(void) { return draw_ns; }
 
+/** The nanoseconds a renderer phase has taken over every draw so far: 0 build, 1 raster, 2 sync, 3 dither, 4 blur (a
+ *  backdrop's, inside the build). */
+uint64_t ui_phase_ns(int which) { return which >= 0 && which < 7 ? phase_ns[which] : 0; }
+
 /** The target's pixels: width x height at the window's density. What a whole frame is, beside ui_uploaded's damage. */
 int ui_target_pixels(void) { return (int)(width * tvg.scale) * (int)(height * tvg.scale); }
 
@@ -867,6 +872,10 @@ void ui_draw(void)
     if (gpu) Clay_Wg_Readback(&wg, pixels);
 #endif
     draw_ns += SDL_GetTicksNS() - t0;
+    for (int k = 0; k < 4; k++) phase_ns[k] += tvg.phase[k];
+    phase_ns[4] += tvg.blur;
+    phase_ns[5] += tvg.shadow;
+    phase_ns[6] += tvg.pass1;
     drawn_damage = damage;
     drawn_effects = effects; // a frame that had an effect is the whole target for the next one too: its pixels moved
     drawn_once = 1;
