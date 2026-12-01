@@ -35,6 +35,9 @@ done
 # a changed one damages. No SDL, no ThorVG: the Clay types and the file.
 cc -std=c99 -Wall -Wno-unused-function -I "$CLAY_H" desktop/frame.test.c -lm -o "$OUT/frame"
 "$OUT/frame"
+# The percentiles --bench and the scene line report (desktop/bench_stats.h): nearest rank, and the sort it needs.
+cc -std=c99 -Wall -I "$CLAY_H" desktop/bench_stats.test.c -o "$OUT/bench_stats"
+"$OUT/bench_stats"
 cc -std=c99 -Wall -Wno-unused-variable -I "$OUT/sensors" -I "$CLAY_H" -I generator examples/sensors/gen.c \
   "$OUT/sensors-gen/page_generated.c" "$OUT/sensors-gen/page_generated_g.c" \
   "$OUT/sensors-gen/page_generated_pressed.c" "$OUT/sensors-gen/page_generated_image.c" \

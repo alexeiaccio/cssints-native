@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bench_stats.h"
 #include "clay_dump.c"
 #include "clay_frame.c"
 #include "clay_renderer_SDL3.c"
@@ -540,9 +541,12 @@ int main(int argc, char **argv)
         if (headless && click_x >= 0 && frame++ < (hold ? 2 : 3)) continue;
         if (headless && bench > 0) {
             uint64_t phases[CLAY_THORVG_PHASES] = {0}, blurred = 0, shadows = 0, pass1 = 0;
+            uint64_t *frames = malloc(sizeof *frames * (size_t)bench); // a frame each, for the p95 a mean hides
             const Uint64 t0 = SDL_GetTicksNS();
             for (int i = 0; i < bench; i++) {
+                const Uint64 f0 = SDL_GetTicksNS();
                 draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, (Clay_FrameRects){{{0, 0, 0, 0}}, 0});
+                if (frames) frames[i] = SDL_GetTicksNS() - f0;
                 for (int k = 0; k < CLAY_THORVG_PHASES; k++) phases[k] += tvg.phase[k];
                 blurred += tvg.blur;
                 shadows += tvg.shadow;
@@ -551,6 +555,13 @@ int main(int argc, char **argv)
             }
             printf("%s: %.3f ms a frame (%d frames, %dx%d)\n", raster,
                    (SDL_GetTicksNS() - t0) / 1e6 / bench, bench, APP_W, APP_H);
+            if (frames) {
+                Clay_BenchSort(frames, bench);
+                printf("  frame times: p50 %.3f, p95 %.3f, max %.3f ms\n",
+                       Clay_BenchRank(frames, bench, 50) / 1e6, Clay_BenchRank(frames, bench, 95) / 1e6,
+                       Clay_BenchRank(frames, bench, 100) / 1e6);
+                free(frames);
+            }
             if (thorvg)
                 printf("  build %.3f (shadow %.3f, blur %.3f, pass1 %.3f), raster %.3f, sync %.3f, dither %.3f ms a frame\n",
                        phases[CLAY_THORVG_BUILD] / 1e6 / bench, shadows / 1e6 / bench, blurred / 1e6 / bench,

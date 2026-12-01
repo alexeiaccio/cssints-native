@@ -39,6 +39,7 @@ const open = () =>
     ui_presents: { args: [], returns: T.i32 },
     ui_uploaded: { args: [], returns: T.i32 },
     ui_draw_ns: { args: [], returns: T.u64 },
+    ui_draw_ns_percentile: { args: [T.i32], returns: T.u64 },
     ui_target_pixels: { args: [], returns: T.i32 },
     ui_phase_ns: { args: [T.i32], returns: T.u64 },
     ui_draw: { args: [], returns: T.void },
@@ -135,6 +136,8 @@ export const ui = {
   uploaded: () => lib().ui_uploaded(),
   /** The nanoseconds every draw's raster has taken so far. */
   drawNs: () => lib().ui_draw_ns(),
+  /** The nanoseconds of the p-th percentile draw (50, 95): the frame a person waits for, not the mean. */
+  drawNsPercentile: (pct: number) => lib().ui_draw_ns_percentile(pct),
   /** The target's pixels: what a whole frame is. */
   targetPixels: () => lib().ui_target_pixels(),
   /** The nanoseconds one renderer phase (0 build, 1 raster, 2 sync, 3 dither) has taken over every draw. */

@@ -614,6 +614,14 @@ if (headless) {
         `solid, ${flips ? "state changes every frame" : "state still"}: ${bench} frames, ms a frame: ` +
           `events+flush ${ms[0]}, declare ${ms[1]} (JS walk + FFI + Clay's declaration and text measure), layout ${ms[2]}, draw ${ms[3]}`,
       );
+      // ... and the tail the mean hides: one slow frame in twenty is what a person sees
+      const rank = (xs: number[], p: number) =>
+        xs.slice().sort((a, b) => a - b)[Math.max(0, Math.ceil((p / 100) * xs.length) - 1)]!;
+      const sp = (i: number, p: number) => (rank(stats.map((s) => s[i]! / 1e6), p)).toFixed(3);
+      console.log(
+        `  p50/p95 a frame: events+flush ${sp(0, 50)}/${sp(0, 95)}, declare ${sp(1, 50)}/${sp(1, 95)}, ` +
+          `layout ${sp(2, 50)}/${sp(2, 95)}, draw ${sp(3, 50)}/${sp(3, 95)}`,
+      );
     }
   }
   dispose();
