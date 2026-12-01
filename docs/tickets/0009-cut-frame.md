@@ -41,25 +41,35 @@ would be the pixels themselves.
 
 ## Resolution - the premise was wrong
 
-Per drawn frame on dialog-menu (the renderer's own pass1/blur/raster timers, logged for every draw):
+Per drawn frame on dialog-menu (the renderer's own pass1/blur/raster timers, one line per draw, on a quiet machine):
 
 | draw | pass1 | blur | raster (pass 2) | damage |
 |---|---|---|---|---|
-| 1-2, before the menu | - | - | 0.55 ms | whole page |
-| 3, the menu opens | 6.09 ms | 1.73 ms | 0.43 ms | whole page |
-| 4-17, settled | 2.9-6.4 ms | 0.7-3.4 ms | 0.3-1.2 ms | whole page |
+| 1-2, before the menu | - | - | 0.11-0.17 ms | whole page |
+| 3, the menu opens | 0.83 ms | 0.26 ms | 0.17 ms | whole page |
+| 4-17, settled | 0.61-1.0 ms | 0.23-0.27 ms | 0.07-0.16 ms | whole page |
+
+The first run of this ticket, taken while another job held the machine above 100, read 6.1/1.7/0.4 and 2.9-6.4/0.7-3.4;
+0007's re-run explains the 3 to 13 times.
 
 The two passes do not draw the same commands: pass 1 carries the page, pass 2 the glass and the panel above it. The cut
 splits the frame, it does not duplicate it - so "clip pass 1 to what the blur reads" was aiming at a cost that does not
 exist. Clipping pass 1 would also lose the page around the glass, which pass 2 never draws.
 
-What does explain the 3-6 ms is the modal's dim: a full-page translucent rectangle over the page, so every change on that
-page is a whole-frame alpha composite - the page cannot be drawn partially while a translucent overlay covers it. That is
-the page's own design, not the renderer's.
+## What the 0.65 ms of pass 1 is not
 
-What is left of the glass's cost is the CPU blur, 0.7-3.4 ms a drawn frame (15-30 % of it). It could be skipped on a frame
-whose damage misses the glass's box, but the glass reads the target: if the frame redraws any of the box, the blur has to
-run over the whole box, so the damage has to include it anyway - which is what 0006 measured and 0005's rule already
-implies (a frame with a backdrop is a whole frame).
+Measured one change at a time on the same scene:
+
+- **Not the cut.** With the menu's `css.backdrop` removed there is no cut at all, and the same page still draws a whole
+  frame in 0.99-1.06 ms. The cut moves the work into pass 1; it does not add it.
+- **Not the shadows, mostly.** Removing the panel's (blur 32) and the menu's (blur 14) takes a frame from 1.03 to 0.70 ms:
+  0.33 ms of the 1.0.
+- **Not the dim.** With the backdrop's alpha driven to 0, pass 1 stays at 0.98 ms.
+- **Not groups.** At settle the renderer has no open group (it skips one at alpha 255 and scale 1).
+
+So the first write-up's explanation - a full-page translucent overlay makes every change a whole-frame composite - was an
+inference from the inflated numbers, and it does not hold. What is left open is why the dialog's eight extra commands
+(14 before it opens, 22 after) make a whole 360x480 page cost 0.65 ms more than the same page costs closed (0.11 ms).
+The question this ticket asked is answered: the split is not a duplication.
 
 No code landed. The instrumentation from 0007 stays and is what this ticket was measured with.

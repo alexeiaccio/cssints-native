@@ -40,10 +40,10 @@ prints them a frame. Per drawn frame, on the scenes:
 
 | page | frame | build | of which | raster |
 |---|---|---|---|---|
-| Sensors 360x360, --bench 300 | 0.864 ms | 0.013 ms (1.5 %) | - | 0.833 ms (96 %) |
-| list-select 360x400 | 1.67 ms | 0.11 ms (7 %) | - | 1.55 ms (93 %) |
-| widgets-switch-on 360x760 | 0.60 ms | 0.08 ms (13 %) | - | 0.52 ms (87 %) |
-| dialog-menu 360x480 | 12.3 ms | 11.1 ms (90 %) | pass1 9.1 ms, blur 1.6 ms | 1.2 ms (10 %) |
+| Sensors 360x360, --bench 300 | 0.301 ms | 0.004 ms (1.3 %) | - | 0.291 ms (97 %) |
+| list-select 360x400 | 0.306 ms | 0.012 ms (3.8 %) | - | 0.294 ms (96 %) |
+| widgets-switch-on 360x760 | 0.088 ms | 0.004 ms (4.5 %) | - | 0.084 ms (95 %) |
+| dialog-menu 360x480 | 0.957 ms | 0.826 ms (86 %) | pass1 0.652 ms, blur 0.161 ms | 0.130 ms (14 %) |
 
 The answer to the ticket's question: for a page without a backdrop, the pixels are the frame (87 to 96 %). The scene
 build is a few percent, and a paint table that removes it would recover a few percent - not the lever 0008 was written
@@ -54,9 +54,26 @@ passes: pass 1 is drawn inside the walk (when the first glass command is reached
 and drawn. On dialog-menu pass 1 alone is 74 % of the frame and the CPU blur another 13 %; the second pass is 10 %. So
 the glass makes the page rasterise itself twice, which no paint cache addresses.
 
-Caveat on the numbers: another job held the machine at a load average above 100 while these ran, so the absolute times
-are inflated (the same Sensors bench read 0.306 ms an hour earlier and 1.07 ms during). The ratios come from one process
-each and were stable across runs; the absolutes are not.
+The table is a re-run on a quiet machine (load average 3.4, three runs each, the lowest). The first run of this ticket
+happened while another job held the same machine above 100, and its absolutes were 3 to 13 times these (Sensors 0.864 ms,
+dialog-menu 12.3 ms); its ratios were the same, which is what the first draft claimed and this run confirms. A 0.3 to 1 ms
+frame is also why the earlier estimate of 0.31 ms for Sensors was right and the 12.3 ms of a dialog frame was the machine.
+
+## What of a frame is JavaScript
+
+The Solid host builds the tree and hashes the frame in JavaScript before the C draw, so `ui.drawNs` is not the whole
+frame. Timing the host's `draw` call around it (list-select 133 frames, widgets 33, dialog-menu 34, same quiet machine):
+
+| page | a frame in the host | of which C | JavaScript |
+|---|---|---|---|
+| list-select | 0.322 ms | 0.200 ms | 0.122 ms (38 %) |
+| widgets-switch-on | 0.245 ms | 0.067 ms | 0.178 ms (73 %) |
+| dialog-menu | 0.782 ms | 0.647 ms | 0.135 ms (17 %) |
+
+On a page that mostly idles the JavaScript is most of the frame, because the tree is built and hashed every frame while
+the pixels are only drawn when the hash moves. On the page with a backdrop the C side (the cut and its blur) is most of
+it. This is Bun's JIT on an M2, not a phone's interpreter, so it bounds what an AOT or interpreter change could move:
+at most the JavaScript column, 0.12 to 0.18 ms a frame here.
 
 ## Follow-ups
 
