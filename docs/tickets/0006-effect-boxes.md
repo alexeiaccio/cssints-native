@@ -2,7 +2,7 @@
 id: 0006
 title: A shadow damages its own box, not the whole frame
 type: task
-status: open
+status: closed
 blocked_by: [0005]
 ---
 
@@ -35,3 +35,29 @@ a shadow's colour should damage the shadow's box.
 
 Blur-margin exactness. The gaussian's true reach is `~3 sigma`; the box is grown by `2 * blur` plus a margin and that is
 a budget, not a proof — the same choice CPUI makes with its fixed 2 px for antialiasing.
+
+## Resolution — measured, not landed
+
+Implemented (a shadow's ink grown by `1.5 * blur + |offset| + 2`, a backdrop's by its blur, the tables diffed by element
+id, a removed effect damaging the box it left), measured on the scenes, and reverted. It does not pay on these pages:
+
+| scene | uploaded, whole frames for effects (0005) | uploaded, effect boxes |
+|---|---|---|
+| `dialog-menu` 360x480 | 71 % | 72 % |
+| `list-select` 360x400 | 37 % | 60 % |
+| `widgets-switch-on` 360x760 | 12 % | 92 % |
+
+Two reasons, both in the pages rather than in the code:
+
+- **An effect's reach is most of the page.** The Dialog's panel is 280x152 with a blur of 32 on a 360-wide page: its
+  shadow's ink is 280 + 2 * 48 + 2 wide, wider than the page. Growing the box honestly leaves little outside it.
+- **A page-level group already makes those frames whole.** The widgets scene opens with a subtree transform over the
+  whole page (alpha 0 to 255, translate y 8 to 0); a group's pixels are not where its boxes are, which is the ticket's
+  own rule. The 92 % is that rule plus the effect boxes adding to it.
+
+The pixels were identical throughout — the change was correct and not worth its weight. One thing was not chased: why
+the widgets scene showed its page-level group on 21 of 25 draws in the experimental build and on 1 in the merged one.
+The pixels agreed, the change is not landing, and the answer would not move the decision.
+
+When 0007 says whether a kept scene is worth it, this ticket comes back with it: with the paints kept, redrawing a
+shadow is cheap and the question of its box becomes worth asking again.
