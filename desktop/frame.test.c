@@ -1,5 +1,6 @@
-// The frame diff, on command arrays built by hand: what a host skips, and the box it uploads. No SDL, no ThorVG — the
-// whole file is the Clay types and desktop/clay_frame.c, so check.sh runs it on any machine.
+// The frame diff, on command arrays built by hand: what a host skips, the region it uploads, and how that region is
+// merged. No SDL, no ThorVG — the whole file is the Clay types and desktop/clay_frame.c, so check.sh runs it on any
+// machine.
 #include <stdio.h>
 #include <string.h>
 
@@ -32,6 +33,8 @@ static Clay_RenderCommand text(float x, float y, char *chars, int length)
     return c;
 }
 
+static Clay_FrameBox box(Clay_FrameRects r) { return Clay_FrameRectsUnion(r); }
+
 int main(void)
 {
     Clay_RenderCommand live[3];
@@ -44,44 +47,84 @@ int main(void)
     Clay_Frame saved = {0};
     Clay_FrameSave(&saved, &frame);
     bool same = false;
-    Clay_FrameBox box = Clay_FrameDiff(&saved, &frame, &same);
-    check(same && Clay_FrameBoxEmpty(box), "the same frame is the same frame");
+    Clay_FrameRects r = Clay_FrameDiff(&saved, &frame, &same);
+    check(same && r.count == 0, "the same frame is the same frame");
 
-    // one element moves: the box covers where it was and where it is, and nothing else
+    // one element moves: the region covers where it was and where it is, and nothing else
     live[2] = rect(10, 10, 20, 30, 0.2f);
-    box = Clay_FrameDiff(&saved, &frame, &same);
-    check(!same, "a taller box is a different frame");
-    check(box.x == 10 && box.y == 10 && box.w == 20 && box.h == 30, "the box is the element's own");
+    r = Clay_FrameDiff(&saved, &frame, &same);
+    check(!same && r.count == 1, "a taller box is one rectangle");
+    check(box(r).x == 10 && box(r).y == 10 && box(r).w == 20 && box(r).h == 30, "the rectangle is the element's own");
     Clay_FrameSave(&saved, &frame);
     live[2] = rect(50, 60, 20, 30, 0.2f);
-    box = Clay_FrameDiff(&saved, &frame, &same);
-    check(!same && box.x == 10 && box.y == 10 && box.w == 60 && box.h == 80, "a moved element covers both places");
-    Clay_FrameSave(&saved, &frame);
+    r = Clay_FrameDiff(&saved, &frame, &same);
+    check(!same && box(r).x == 10 && box(r).y == 10 && box(r).w == 60 && box(r).h == 80,
+          "a moved element covers both places");
 
     // text is the bytes, and the copy keeps them: a page formatting into one buffer must not look unchanged
+    Clay_FrameSave(&saved, &frame);
     memcpy(label, "12:00", 5);
-    box = Clay_FrameDiff(&saved, &frame, &same);
-    check(!same && box.y == 4, "a text whose bytes changed is a different frame");
+    r = Clay_FrameDiff(&saved, &frame, &same);
+    check(!same && box(r).y == 4, "a text whose bytes changed is a different frame");
     Clay_FrameSave(&saved, &frame);
     memcpy(label, "11:59", 5); // the source buffer is overwritten with the old text: the saved copy is its own
-    box = Clay_FrameDiff(&saved, &frame, &same);
+    r = Clay_FrameDiff(&saved, &frame, &same);
     check(!same, "the saved frame keeps its own text bytes");
 
     // a command added or dropped is a whole frame: the diff cannot say where
     frame.length = 2;
-    box = Clay_FrameDiff(&saved, &frame, &same);
-    check(!same && Clay_FrameBoxEmpty(box), "another command count is a whole frame");
-
-    // a colour change inside one box is that box
+    r = Clay_FrameDiff(&saved, &frame, &same);
+    check(!same && r.count == 0, "another command count is a whole frame");
     frame.length = 3;
     live[2] = rect(50, 60, 20, 30, 0.2f);
     Clay_FrameSave(&saved, &frame);
+
+    // two distant changes are two rectangles, not the band between them: a caret top-left, a row bottom-right
+    Clay_RenderCommand far[3];
+    far[0] = rect(0, 0, 10, 10, 0.1f);
+    far[1] = text(200, 200, label, 5);
+    far[2] = rect(600, 400, 20, 12, 0.2f);
+    Clay_RenderCommandArray wide = {.capacity = 3, .length = 3, .internalArray = far};
+    Clay_Frame wideSaved = {0};
+    Clay_FrameSave(&wideSaved, &wide);
+    far[0] = rect(0, 0, 10, 10, 0.9f);
+    far[2] = rect(600, 400, 20, 12, 0.9f);
+    r = Clay_FrameDiff(&wideSaved, &wide, &same);
+    check(!same && r.count == 2, "two distant changes are two rectangles");
+    check(Clay_FrameRectsArea(r) == 10 * 10 + 20 * 12, "the area is the two boxes', not the band's");
+    free(wideSaved.commands), free(wideSaved.text);
+
+    // a colour change inside one box is that box
+    live[0] = rect(0, 0, 100, 100, 0.1f);
+    live[2] = rect(50, 60, 20, 30, 0.2f);
+    Clay_FrameSave(&saved, &frame);
     live[0].renderData.rectangle.backgroundColor = (Clay_Color){0, 0, 1, 1};
-    box = Clay_FrameDiff(&saved, &frame, &same);
-    check(!same && box.x == 0 && box.y == 0 && box.w == 100 && box.h == 100, "a repainted rectangle is its box");
+    r = Clay_FrameDiff(&saved, &frame, &same);
+    check(!same && r.count == 1 && box(r).x == 0 && box(r).w == 100, "a repainted rectangle is its box");
+
+    // the region itself: overlapping boxes merge, a fourth joins the least growth, three is the cap
+    Clay_FrameRects rs = {{{0, 0, 0, 0}}, 0};
+    Clay_FrameRectsAdd(&rs, (Clay_FrameBox){0, 0, 10, 10});
+    Clay_FrameRectsAdd(&rs, (Clay_FrameBox){5, 5, 10, 10});
+    check(rs.count == 1 && Clay_FrameBoxArea(rs.boxes[0]) == 225, "overlapping rectangles merge");
+    Clay_FrameRectsAdd(&rs, (Clay_FrameBox){100, 100, 10, 10});
+    Clay_FrameRectsAdd(&rs, (Clay_FrameBox){200, 200, 10, 10});
+    check(rs.count == 3, "three rectangles are held");
+    Clay_FrameRectsAdd(&rs, (Clay_FrameBox){300, 300, 10, 10});
+    check(rs.count == 3, "a fourth joins instead of growing the region");
+    check(Clay_FrameRectsArea(rs) > 0, "the region still holds an area");
+
+    // the threshold: a region is drawn as itself unless it is the whole target (the default limit is 10; the env dial
+    // moves it, and the test holds the two ends rather than the number)
+    Clay_FrameRects small = {{{0, 0, 10, 10}}, 1};
+    check(Clay_FrameRectsPartial(small, 100 * 100), "10 % of the target is partial");
+    Clay_FrameRects big = {{{0, 0, 99, 100}}, 1};
+    check(Clay_FrameRectsPartial(big, 100 * 100), "99 % of the target is still partial");
+    Clay_FrameRects whole = {{{0, 0, 100, 100}}, 1};
+    check(!Clay_FrameRectsPartial(whole, 100 * 100), "the whole target is a whole frame");
 
     free(saved.commands), free(saved.text);
     if (failures) return 1;
-    printf("frame: the diff, the copy and the box are right\n");
+    printf("frame: the diff, the copy, the region and the threshold are right\n");
     return 0;
 }

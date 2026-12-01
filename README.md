@@ -983,18 +983,24 @@ cannot make.
 A drawn frame used to be a whole one: the target was cleared to black, every command rasterised, and the whole buffer
 uploaded. `desktop/clay_frame.c` keeps the frame that was drawn and diffs the next one against it — every field a draw
 reads, text by its bytes (copied into the frame's own buffer, because a page formats into one it reuses) — and returns
-the box the changed commands live in, on both sides: a command that moved covers where it was and where it is.
+**up to three rectangles**, cpui's `Region`: the boxes of the changed commands, on both sides (a command that moved
+covers where it was and where it is), overlapping ones merged and a fourth joining whichever grows least, so the region
+is only ever too big, never too small.
 
-That box is what the frame touches. The target keeps the last frame, only the box is erased, `tvg_canvas_set_viewport`
-clips the raster to it, and `SDL_UpdateTexture` uploads its rows. A command count that changed, a shadow, a backdrop or
-a group (their pixels are not where their commands are), the first frame and a resize are whole frames.
+That region is what the frame touches. The target keeps the last frame, only the rectangles are erased, the raster is one
+pass clipped to their union (`tvg_canvas_set_viewport`), and `SDL_UpdateTexture` uploads each rectangle's rows. Each box
+is grown by two device pixels a side for the antialiasing at its edge, and a region of the whole target is drawn whole —
+`CSSINTS_PARTIAL_LIMIT` is that dial, 10 by default: our raster is one clipped pass, so its cost follows the area and
+clipping never lost a measured pair (cpui's 60 % is for a display list replayed per rectangle). A command count that
+changed, a shadow, a backdrop or a group (their pixels are not where their commands are), the first frame and a resize
+are whole frames.
 
 Measured on the Solid host (macOS, 2026-11-23, `solid/main.ts --scene …`, the scene's own draws; `CSSINTS_FULL_RASTER=1`
 draws the same frames whole for the A/B, two runs each):
 
 | scene | raster, damaged | raster, whole | uploaded |
 |---|---|---|---|
-| `list-select` 360x400, a list scrolling | 31.6 / 34.6 ms, 87 draws | 39.4 / 48.8 ms | 39 % of a frame |
+| `list-select` 360x400, a list scrolling | 31.6 / 34.6 ms, 87 draws | 39.4 / 48.8 ms | 37 % of a frame |
 | `widgets-switch-on` 360x760, a toggle | 2.1 / 2.4 ms, 25 draws | 3.3 / 3.6 ms | 8 % |
 | `dialog-menu` 360x480, a menu over a shadow | 26.1 / 30.3 ms, 23 draws | 25.5 / 32.7 ms | 71 % (the shadow's frames are whole) |
 
