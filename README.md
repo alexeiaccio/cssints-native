@@ -978,6 +978,21 @@ draw), asleep`), and `CSSINTS_PRESENT_CHECK=1` draws the frame once more through
 window back against the buffer — `present check: identical (0 pixels differ)`, which is the check the stored frames
 cannot make.
 
+### Measuring: the tail, and an A/B that survives a busy machine
+
+`--bench N` prints the mean of N frames and, since 0007, the split by phase; the scene line does the same. Both print
+the **p50 and p95** of a frame as well (`--bench` the max too), because a machine that stalls one frame in twenty looks
+fine at the mean. `bench-ab.sh` runs two builds alternately - the order flips every round - and reports each side's
+median, p95, min and max, so a job that starts half way lands on both sides instead of on one:
+
+```sh
+sh bench-ab.sh 5 "./build/sensors/app --png /tmp/a.png --bench 300" "./build/sensors-b/app --png /tmp/b.png --bench 300"
+BENCH_RE='[0-9.]+ ms of raster' sh bench-ab.sh 3 "bun solid/main.ts --scene solid/scenes/a.json" "bun solid/main.ts --scene solid/scenes/b.json"
+```
+
+The metric is the first number of the first line `BENCH_RE` matches (`ms a frame` by default; a bench that prints its phases after the total is why it is the first). The percentiles are
+nearest-rank, the same rule in `desktop/bench_stats.h`, which `check.sh` tests on 1, 3, 20 and 100 samples.
+
 ### Only what changed: the box a frame damages
 
 A drawn frame used to be a whole one: the target was cleared to black, every command rasterised, and the whole buffer

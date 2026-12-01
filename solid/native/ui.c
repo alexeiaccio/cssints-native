@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "../../desktop/clay_renderer_thorvg.c"
+#include "../../desktop/bench_stats.h" // the percentiles the scene line prints: a mean hides the tail
 #include "../../desktop/clay_dump.c" // ui_dump_json: the frame as JSON, the one emitter every host dumps through
 #include "../../desktop/clay_frame.c" // the frame against the drawn one: what changed, and the box it changed in
 #ifdef CLAY_THORVG_WG
@@ -113,6 +114,12 @@ static Clay_FrameRects drawn_damage = {{{0, 0, 0, 0}}, 0};
 static int drawn_once, drawn_effects;
 static long uploaded_pixels;
 static Uint64 draw_ns; // the raster of every ui_draw so far: the number a partial frame is measured by
+// ... and each draw beside the sum, for the p50 and p95 the scene prints: a mean over a scene hides one slow frame
+// ponytail: the last 4096 draws; a scene is a few hundred, and a longer one keeps its tail out of the percentiles
+#define DRAW_SAMPLES 4096
+static Uint64 draw_sample[DRAW_SAMPLES];
+static int draw_samples;
+static bool draw_samples_sorted;
 static uint64_t phase_ns[7]; // the renderer's four phases and the backdrop blur, summed over every draw (ticket 0007)
 
 // the element names of the frame, by Clay's 32-bit id: `ui_dump_json` turns a command's id back into the page's id
@@ -808,6 +815,14 @@ int ui_uploaded(void) { return (int)uploaded_pixels; }
 /** The nanoseconds the raster of every ui_draw so far took (the blur, the viewport and the pixels; not the present). */
 uint64_t ui_draw_ns(void) { return draw_ns; }
 
+/** The p-th percentile (50 or 95 in practice) of a ui_draw's nanoseconds: the frame a person waits for, where
+ *  ui_draw_ns / ui_draws is the one a summary waits for. 0 before the first draw. */
+uint64_t ui_draw_ns_percentile(int pct)
+{
+    if (!draw_samples_sorted) Clay_BenchSort(draw_sample, draw_samples), draw_samples_sorted = true;
+    return Clay_BenchRank(draw_sample, draw_samples, pct);
+}
+
 /** The nanoseconds a renderer phase has taken over every draw so far: 0 build, 1 raster, 2 sync, 3 dither, 4 blur (a
  *  backdrop's, inside the build). */
 uint64_t ui_phase_ns(int which) { return which >= 0 && which < 7 ? phase_ns[which] : 0; }
@@ -871,7 +886,9 @@ void ui_draw(void)
 #ifdef CLAY_THORVG_WG
     if (gpu) Clay_Wg_Readback(&wg, pixels);
 #endif
-    draw_ns += SDL_GetTicksNS() - t0;
+    const Uint64 spent = SDL_GetTicksNS() - t0;
+    draw_ns += spent;
+    if (draw_samples < DRAW_SAMPLES) draw_sample[draw_samples++] = spent, draw_samples_sorted = false;
     for (int k = 0; k < 4; k++) phase_ns[k] += tvg.phase[k];
     phase_ns[4] += tvg.blur;
     phase_ns[5] += tvg.shadow;
