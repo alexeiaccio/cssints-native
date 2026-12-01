@@ -2,7 +2,7 @@
 id: 0008
 title: Keep the frame's paints, and mutate them
 type: prototype
-status: open
+status: out_of_scope
 blocked_by: [0007]
 ---
 
@@ -35,3 +35,10 @@ This is CPUI's cache in ThorVG's terms: their `GlyphCache` plus `LineCache` are 
 
 If the paint table makes a frame slower (ThorVG's paint mutation is not cheaper than construction for a 10-command page)
 or the pixels cannot be held identical for shadows and gradients, close this with the measurement and keep the rebuild.
+
+## Closed by 0007
+
+The premise was wrong on these pages: a frame's scene build is 1.5 to 13 % of it (Sensors, list-select, widgets), and
+the frame that spends 90 % in the build is the one with a backdrop - where the cost is the cut's first pass and the CPU
+blur, not a paint a command. A paint table would recover a few percent and add a mutating-paint table ThorVG does not
+promise is cheaper than construction. See 0009 for what the number does point at.

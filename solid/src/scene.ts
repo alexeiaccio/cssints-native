@@ -338,7 +338,9 @@ export async function runSceneFile(path: string, options: SceneFileOptions = {})
     `scene ${path}: ${scene.page} ${scene.size[0]}x${scene.size[1]}, ${scene.theme}` +
       `${scene.reducedMotion ? ", reduced motion" : ""}, ${scene.steps.length} steps, ${run.frames} frames, ` +
       `${ui.draws()} draws ${(Number(ui.drawNs()) / 1e6).toFixed(1)} ms of raster, ` +
-      `${ui.uploaded() ? ((100 * ui.uploaded()) / (ui.draws() * ui.targetPixels())).toFixed(0) : 0}% uploaded`,
+      `${ui.uploaded() ? ((100 * ui.uploaded()) / (ui.draws() * ui.targetPixels())).toFixed(0) : 0}% uploaded, ` +
+      `build ${(Number(ui.phaseNs(0)) / 1e6).toFixed(1)} raster ${(Number(ui.phaseNs(1)) / 1e6).toFixed(1)} ` +
+      `sync ${(Number(ui.phaseNs(2)) / 1e6).toFixed(1)} dither ${(Number(ui.phaseNs(3)) / 1e6).toFixed(1)} blur ${(Number(ui.phaseNs(4)) / 1e6).toFixed(1)} shadow ${(Number(ui.phaseNs(5)) / 1e6).toFixed(1)} pass1 ${(Number(ui.phaseNs(6)) / 1e6).toFixed(1)} ms`,
   );
   let status = ui.errors() ? 1 : 0;
   if (options.png) ui.savePng(options.png);
