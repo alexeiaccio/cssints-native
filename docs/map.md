@@ -1944,6 +1944,15 @@ Hermes or JSC in interpreter mode, so our 0.3 ms a frame becomes 1-3), the bridg
 decision is generated C's **events debt**: if `page-to-c` learns to carry state and handlers, A is enough and B is never
 needed; if it does not, B is the only route to a real app. Either is 3-6 weeks to the same demo.
 
+Two facts about the runtime, checked 2026-12-01 (0007's re-run has the numbers). Hermes' `static_h` line is now the
+mainline, called Hermes V1; `shermes` compiles JavaScript ahead of time to native code, but the typed mode it needs for
+the interesting speeds is still "under active development and not ready for use" in the engine's own README. What
+NitroUI, a React-to-UIKit framework of the same shape, does in release is compile its *framework* - React, the
+reconciler, the renderer - with Static Hermes and ship the app's own code as bytecode. So the AOT win as used today is
+at the framework layer; a Solid page would still run as bytecode. The JavaScript share of our frame is 0.12-0.18 ms on
+Bun's JIT (38 % of a `list-select` frame, 73 % of `widgets`, 17 % of `dialog-menu`), so that is the column an
+interpreter multiplies - the raster does not move.
+
 Not doing: React Native, and Skia with it (tens of megabytes and a second raster; the board's 1.25 MB firmware rules
 it out), our own text shaping (HarfBuzz/Parley is its own project; ThorVG's text is thin, and it is what we have), and
 pixel-exact goldens across architectures: float differences are real, so a mobile lane needs the tolerance model of
