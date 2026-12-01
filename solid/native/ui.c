@@ -109,7 +109,7 @@ static int draw_count, present_count;
 // is a whole frame). The drawer asks for a draw only when the packed frame changed (ui_hash), so a draw is a change;
 // the box says how much of the target it has to touch.
 static Clay_Frame drawn_frame = {0};
-static Clay_FrameBox drawn_damage = {0, 0, 0, 0};
+static Clay_FrameRects drawn_damage = {{{0, 0, 0, 0}}, 0};
 static int drawn_once, drawn_effects;
 static long uploaded_pixels;
 static Uint64 draw_ns; // the raster of every ui_draw so far: the number a partial frame is measured by
@@ -833,26 +833,33 @@ void ui_draw(void)
     static int force_full = -1; // CSSINTS_FULL_RASTER=1: the same frames drawn whole, for the A/B a partial frame needs
     if (force_full < 0) force_full = getenv("CSSINTS_FULL_RASTER") != NULL;
     bool same = false;
-    const Clay_FrameBox box = Clay_FrameDiff(&drawn_frame, &cmds, &same);
+    const Clay_FrameRects rects = Clay_FrameDiff(&drawn_frame, &cmds, &same);
     const int effects = tvg.shadowCount || tvg.backdropCount || frame_groups_on();
-    Clay_FrameBox damage = Clay_FrameBoxAll(tw, th);
-    if (!gpu && !force_full && drawn_once && !same && !effects && !drawn_effects)
-        damage = Clay_FrameBoxScaled(box, tvg.scale, tw, th);
-    if (!gpu && drawn_once && !same && Clay_FrameBoxEmpty(damage)) damage = Clay_FrameBoxAll(tw, th);
+    Clay_FrameRects damage = Clay_FrameRectsAll(tw, th);
+    if (!gpu && !force_full && drawn_once && !same && !effects && !drawn_effects) {
+        damage = Clay_FrameRectsScaled(rects, tvg.scale, tw, th);
+        // the limit is a dial (CSSINTS_PARTIAL_LIMIT): 10 by default, because our raster is one clipped pass
+        // and clipping never lost a measured pair
+        if (!Clay_FrameRectsPartial(damage, (int64_t)tw * th)) damage = Clay_FrameRectsAll(tw, th);
+    }
     // a draw the diff cannot find a change in (a key that moves nothing) leaves the target alone
     if (!gpu && drawn_once && same) return;
-    if (!gpu) uploaded_pixels += (long)damage.w * damage.h; // what the present will put on the bus
+    if (!gpu) uploaded_pixels += (long)Clay_FrameRectsArea(damage); // what the present will put on the bus
     if (!gpu) {
-        // the target keeps the last frame: only the box is erased, and only the box is drawn into
-        if (Clay_FrameBoxEmpty(damage)) {
+        // the target keeps the last frame: only the region is erased, and only the region is drawn into
+        if (damage.count == 0) {
             for (int i = 0; i < tw * th; i++) pixels[i] = 0xff000000;
         } else {
-            for (int y = damage.y; y < damage.y + damage.h; y++) {
-                Uint32 *row = pixels + (size_t)y * tw + damage.x;
-                for (int x = 0; x < damage.w; x++) row[x] = 0xff000000;
+            for (int32_t i = 0; i < damage.count; i++) {
+                const Clay_FrameBox b = damage.boxes[i];
+                for (int y = b.y; y < b.y + b.h; y++) {
+                    Uint32 *row = pixels + (size_t)y * tw + b.x;
+                    for (int x = 0; x < b.w; x++) row[x] = 0xff000000;
+                }
             }
         }
-        Clay_ThorVG_SetDamage(&tvg, damage.x, damage.y, damage.w, damage.h);
+        const Clay_FrameBox all = Clay_FrameRectsUnion(damage);
+        Clay_ThorVG_SetDamage(&tvg, all.x, all.y, all.w, all.h);
     }
     const Uint64 t0 = SDL_GetTicksNS();
     Clay_ThorVG_RenderClayCommands(&tvg, &cmds);
@@ -1226,12 +1233,15 @@ void ui_window_present(void)
     const int tw = (int)(width * tvg.scale);
     // The texture holds the last frame everywhere the drawn one did not change, so only the drawn frame's box goes over
     // the bus. A whole frame (the first, or one with an effect in it) is the one upload it always was.
-    if (Clay_FrameBoxEmpty(drawn_damage)) {
+    if (drawn_damage.count == 0) {
         SDL_UpdateTexture(texture, NULL, pixels, tw * 4);
     } else {
-        const SDL_Rect r = {drawn_damage.x, drawn_damage.y, drawn_damage.w, drawn_damage.h};
-        if (!SDL_UpdateTexture(texture, &r, (const Uint8 *)pixels + (size_t)r.y * tw * 4 + (size_t)r.x * 4, tw * 4))
-            fprintf(stderr, "present: %s (%d,%d %dx%d)\n", SDL_GetError(), r.x, r.y, r.w, r.h);
+        for (int32_t i = 0; i < drawn_damage.count; i++) {
+            const Clay_FrameBox b = drawn_damage.boxes[i];
+            const SDL_Rect r = {b.x, b.y, b.w, b.h};
+            if (!SDL_UpdateTexture(texture, &r, (const Uint8 *)pixels + (size_t)r.y * tw * 4 + (size_t)r.x * 4, tw * 4))
+                fprintf(stderr, "present: %s (%d,%d %dx%d)\n", SDL_GetError(), r.x, r.y, r.w, r.h);
+        }
     }
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);

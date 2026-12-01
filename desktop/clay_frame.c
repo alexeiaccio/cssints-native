@@ -5,9 +5,12 @@
 // own scratch), so the previous frame's slice points at *this* frame's text unless the bytes were copied with the frame.
 // Clay_FrameSave copies them; Clay_FrameDiff reads only its own copy against the live frame.
 //
-// The box is the union of the bounding boxes of the commands that differ, on both sides: a command that moved covers
-// where it was and where it is. It is the lazy shape of damage — one rectangle, no region list — and it is only ever
-// too big, never too small, because a command's box is where its pixels are.
+// The damage is up to three rectangles (cpui's Region, crates/cpui-render/src/region.rs): the boxes of the commands that
+// differ, on both sides, so a command that moved covers where it was and where it is. Overlapping rectangles merge, and a
+// fourth joins whichever rectangle grows least — nothing is lost, the region may only be bigger than the true union,
+// never smaller. Three is the cap for the same reason cpui's is: describing a rectangle costs more than a fourth saves.
+// A frame whose damage is most of the target is drawn whole instead (Clay_FrameRectsPartial), and a rectangle is grown by
+// two device pixels before it is drawn, for the antialiasing at its edge.
 
 #include <math.h>
 #include <stdlib.h>
@@ -43,22 +46,115 @@ static Clay_FrameBox Clay_FrameBoxUnion(Clay_FrameBox a, Clay_FrameBox b)
     return (Clay_FrameBox){x0, y0, x1 - x0, y1 - y0};
 }
 
-/** The whole target as a box: what a frame with no previous one, or one that cannot be diffed, damages. */
-static Clay_FrameBox Clay_FrameBoxAll(int32_t width, int32_t height) { return (Clay_FrameBox){0, 0, width, height}; }
+#define CLAY_FRAME_RECTS 3
 
-/** A frame's box in the target's device pixels: scaled, a pixel wider on every side for the antialiasing at its edge,
- *  and cut to the target. Empty stays empty (the whole target). */
-static Clay_FrameBox Clay_FrameBoxScaled(Clay_FrameBox box, float scale, int32_t width, int32_t height)
+/** The damaged region: disjoint rectangles, no list that grows with the frame. */
+typedef struct {
+    Clay_FrameBox boxes[CLAY_FRAME_RECTS];
+    int32_t count;
+} Clay_FrameRects;
+
+static int64_t Clay_FrameBoxArea(Clay_FrameBox b) { return (int64_t)b.w * b.h; }
+
+static bool Clay_FrameBoxOverlaps(Clay_FrameBox a, Clay_FrameBox b)
 {
-    if (Clay_FrameBoxEmpty(box)) return (Clay_FrameBox){0, 0, 0, 0};
-    int32_t x0 = (int32_t)floorf(box.x * scale) - 1, y0 = (int32_t)floorf(box.y * scale) - 1;
-    int32_t x1 = (int32_t)ceilf((box.x + box.w) * scale) + 1, y1 = (int32_t)ceilf((box.y + box.h) * scale) + 1;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > width) x1 = width;
-    if (y1 > height) y1 = height;
-    if (x1 <= x0 || y1 <= y0) return (Clay_FrameBox){0, 0, 0, 0};
-    return (Clay_FrameBox){x0, y0, x1 - x0, y1 - y0};
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/** Adds a box, merging every rectangle it overlaps and joining the least growth when there is no room. */
+static void Clay_FrameRectsAdd(Clay_FrameRects *r, Clay_FrameBox box)
+{
+    if (Clay_FrameBoxEmpty(box)) return;
+    Clay_FrameBox merged = box;
+    // a merge grows the box, which can reach a rectangle that did not overlap it before: the scan restarts after each
+    for (;;) {
+        int32_t at = -1;
+        for (int32_t i = 0; i < r->count; i++)
+            if (Clay_FrameBoxOverlaps(r->boxes[i], merged)) {
+                at = i;
+                break;
+            }
+        if (at < 0) break;
+        merged = Clay_FrameBoxUnion(r->boxes[at], merged);
+        r->boxes[at] = r->boxes[--r->count];
+    }
+    if (r->count < CLAY_FRAME_RECTS) {
+        r->boxes[r->count++] = merged;
+        return;
+    }
+    int32_t best = 0;
+    int64_t growth = -1;
+    for (int32_t i = 0; i < r->count; i++) {
+        const int64_t grow = Clay_FrameBoxArea(Clay_FrameBoxUnion(r->boxes[i], merged)) - Clay_FrameBoxArea(r->boxes[i]);
+        if (growth < 0 || grow < growth) growth = grow, best = i;
+    }
+    const Clay_FrameBox joined = Clay_FrameBoxUnion(r->boxes[best], merged);
+    r->boxes[best] = r->boxes[--r->count];
+    Clay_FrameRectsAdd(r, joined);
+}
+
+static int64_t Clay_FrameRectsArea(Clay_FrameRects r)
+{
+    int64_t area = 0;
+    for (int32_t i = 0; i < r.count; i++) area += Clay_FrameBoxArea(r.boxes[i]);
+    return area;
+}
+
+/** The one box that holds every rectangle: the viewport a raster is clipped to when it is drawn in one pass. */
+static Clay_FrameBox Clay_FrameRectsUnion(Clay_FrameRects r)
+{
+    Clay_FrameBox box = {0, 0, 0, 0};
+    for (int32_t i = 0; i < r.count; i++) box = Clay_FrameBoxUnion(box, r.boxes[i]);
+    return box;
+}
+
+/** The whole target as a region: what a frame with no previous one, or one that cannot be diffed, damages. */
+static Clay_FrameRects Clay_FrameRectsAll(int32_t width, int32_t height)
+{
+    Clay_FrameRects r = {{{0, 0, width, height}}, 1};
+    return r;
+}
+
+/** The region in the target's device pixels: scaled, grown by two pixels a side for the antialiasing at the edge, cut to
+ *  the target, and merged again where the growth made rectangles meet. */
+static Clay_FrameRects Clay_FrameRectsScaled(Clay_FrameRects r, float scale, int32_t width, int32_t height)
+{
+    Clay_FrameRects out = {{{0, 0, 0, 0}}, 0};
+    for (int32_t i = 0; i < r.count; i++) {
+        const Clay_FrameBox b = r.boxes[i];
+        if (Clay_FrameBoxEmpty(b)) continue;
+        int32_t x0 = (int32_t)floorf(b.x * scale) - 2, y0 = (int32_t)floorf(b.y * scale) - 2;
+        int32_t x1 = (int32_t)ceilf((b.x + b.w) * scale) + 2, y1 = (int32_t)ceilf((b.y + b.h) * scale) + 2;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > width) x1 = width;
+        if (y1 > height) y1 = height;
+        if (x1 <= x0 || y1 <= y0) continue;
+        Clay_FrameRectsAdd(&out, (Clay_FrameBox){x0, y0, x1 - x0, y1 - y0});
+    }
+    return out;
+}
+
+/**
+ * Whether the region is worth drawing as itself: under `limit` tenths of the target. Past it a whole frame is cheaper
+ * than clipping, and a whole frame is what the caller draws.
+ *
+ * cpui uses 6 (60 %) because it replays a display list per rectangle; our raster is one pass clipped to the union, so
+ * its cost follows the area and clipping never loses — measured on list-select, 5 interleaved runs, 43.1 ms against
+ * 45.8 ms for the whole-frame fallback at 60 %. The default is therefore 10 (nothing is ever too big), and
+ * CSSINTS_PARTIAL_LIMIT (1..10) is the dial for the day a page makes clipping pay.
+ */
+static bool Clay_FrameRectsPartial(Clay_FrameRects r, int64_t target)
+{
+    if (r.count == 0) return false;
+    static int limit = -1;
+    if (limit < 0) {
+        const char *env = getenv("CSSINTS_PARTIAL_LIMIT");
+        limit = env ? atoi(env) : 10;
+        if (limit < 1) limit = 1;
+        if (limit > 10) limit = 10;
+    }
+    return Clay_FrameRectsArea(r) * 10 < target * limit;
 }
 
 // A float by its bits: two frames whose boxes differ in the last mantissa bit are two frames.
@@ -164,25 +260,25 @@ static void Clay_FrameSave(Clay_Frame *f, Clay_RenderCommandArray *cmds)
 }
 
 /**
- * The box `cur` differs from the saved frame in, and whether they are the same frame at all. `same` is false with an
- * empty box when the command count changed: the caller damages the whole target then (it is the one who knows its
+ * The region `cur` differs from the saved frame in, and whether they are the same frame at all. `same` is false with an
+ * empty region when the command count changed: the caller damages the whole target then (it is the one who knows its
  * size).
  */
-static Clay_FrameBox Clay_FrameDiff(Clay_Frame *f, Clay_RenderCommandArray *cur, bool *same)
+static Clay_FrameRects Clay_FrameDiff(Clay_Frame *f, Clay_RenderCommandArray *cur, bool *same)
 {
+    Clay_FrameRects r = {{{0, 0, 0, 0}}, 0};
     if (f->count != cur->length || (f->count && !f->commands)) {
         *same = false;
-        return (Clay_FrameBox){0, 0, 0, 0};
+        return r;
     }
-    Clay_FrameBox box = {0, 0, 0, 0};
     bool equal = true;
     for (int32_t i = 0; i < cur->length; i++) {
         const Clay_RenderCommand *a = &f->commands[i], *b = &cur->internalArray[i];
         if (Clay_FrameCommandSame(a, b)) continue;
         equal = false;
-        box = Clay_FrameBoxUnion(box, Clay_FrameBoxOf(a->boundingBox));
-        box = Clay_FrameBoxUnion(box, Clay_FrameBoxOf(b->boundingBox));
+        Clay_FrameRectsAdd(&r, Clay_FrameBoxOf(a->boundingBox));
+        Clay_FrameRectsAdd(&r, Clay_FrameBoxOf(b->boundingBox));
     }
     *same = equal;
-    return box;
+    return r;
 }

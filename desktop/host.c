@@ -126,23 +126,28 @@ static long differ(SDL_Surface *a, SDL_Surface *b, int *box)
     return n;
 }
 
-/** One frame on a black ground, by the chosen raster. `damage` is the box of the target the frame changes, in device
- *  pixels (empty: the whole target): only that part is cleared and rasterised, and the rest of the buffer is the last
- *  frame's. A caller that always draws the whole target passes an empty box. */
+/** One frame on a black ground, by the chosen raster. `damage` is the region of the target the frame changes, in device
+ *  pixels (empty: the whole target): only those rectangles are cleared and rasterised, and the rest of the buffer is the
+ *  last frame's. A caller that always draws the whole target passes an empty region. */
 static void draw(bool thorvg, Clay_WgTarget *wg, Clay_ThorVGRendererData *tvg, Uint32 *pixels, int tw, int th,
-                 Clay_SDL3RendererData *sdl, Clay_RenderCommandArray *cmds, Clay_FrameBox damage)
+                 Clay_SDL3RendererData *sdl, Clay_RenderCommandArray *cmds, Clay_FrameRects damage)
 {
     if (thorvg) {
         if (!wg) { // the WebGPU texture is its own cleared target
-            if (Clay_FrameBoxEmpty(damage)) {
+            if (damage.count == 0) {
                 for (int i = 0; i < tw * th; i++) pixels[i] = 0xff000000;
             } else {
-                for (int y = damage.y; y < damage.y + damage.h; y++) {
-                    Uint32 *row = pixels + (size_t)y * tw + damage.x;
-                    for (int x = 0; x < damage.w; x++) row[x] = 0xff000000;
+                for (int32_t i = 0; i < damage.count; i++) {
+                    const Clay_FrameBox b = damage.boxes[i];
+                    for (int y = b.y; y < b.y + b.h; y++) {
+                        Uint32 *row = pixels + (size_t)y * tw + b.x;
+                        for (int x = 0; x < b.w; x++) row[x] = 0xff000000;
+                    }
                 }
             }
-            Clay_ThorVG_SetDamage(tvg, damage.x, damage.y, damage.w, damage.h);
+            // the raster is one pass over the union: a new viewport between draws of the same scene costs the canvas
+            const Clay_FrameBox all = Clay_FrameRectsUnion(damage);
+            Clay_ThorVG_SetDamage(tvg, all.x, all.y, all.w, all.h);
         }
         Clay_ThorVG_RenderClayCommands(tvg, cmds);
 #ifdef CLAY_THORVG_WG
@@ -295,7 +300,7 @@ static int run_scene(const Scene *scene, Target t, const char *png, const char *
         Clay_BeginLayout();
         PAGE_STATE(_frame)(page_state, page_light);
         cmds = Clay_EndLayout(1.0f / 60.0f);
-        draw(t.thorvg, t.wg, t.tvg, t.pixels, t.tw, t.th, t.sdl, &cmds, (Clay_FrameBox){0, 0, 0, 0});
+        draw(t.thorvg, t.wg, t.tvg, t.pixels, t.tw, t.th, t.sdl, &cmds, (Clay_FrameRects){{{0, 0, 0, 0}}, 0});
     }
     printf("scene %s: page %s, %d steps, %d frames, ending state %d \"%s\"\n", scene->name, scene->page, scene->count,
            frames, page_state, PAGE_STATE(_state_name)(page_state));
@@ -497,26 +502,32 @@ int main(int argc, char **argv)
 #endif
         Clay_RenderCommandArray cmds = Clay_EndLayout(dt);
 
-        // the frame against the one on screen: the same one is not drawn at all, and a different one damages the box
-        // its changed commands live in (a command added or dropped is the whole target, as is the first frame)
+        // the frame against the one on screen: the same one is not drawn at all, and a different one damages the
+        // rectangles its changed commands live in (a command added or dropped is the whole target, as is the first
+        // frame, and so is a frame whose damage is most of the target)
         bool same = false;
-        const Clay_FrameBox box = Clay_FrameDiff(&shown, &cmds, &same);
-        Clay_FrameBox damage = Clay_FrameBoxAll(tw, th);
-        if (haveShown && !same) damage = Clay_FrameBoxScaled(box, tvg.scale, tw, th);
-        if (!same && haveShown && Clay_FrameBoxEmpty(damage)) damage = Clay_FrameBoxAll(tw, th);
+        const Clay_FrameRects rects = Clay_FrameDiff(&shown, &cmds, &same);
+        Clay_FrameRects damage = headless ? (Clay_FrameRects){{{0, 0, 0, 0}}, 0} : Clay_FrameRectsAll(tw, th);
+        if (!headless && haveShown && !same) {
+            damage = Clay_FrameRectsScaled(rects, tvg.scale, tw, th);
+            if (!Clay_FrameRectsPartial(damage, (int64_t)tw * th)) damage = Clay_FrameRectsAll(tw, th);
+        }
         const bool redraw = headless || !same;
 
         if (redraw) {
-            draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, headless ? (Clay_FrameBox){0, 0, 0, 0} : damage);
+            draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, damage);
             if (tvg_texture) {
-                if (Clay_FrameBoxEmpty(damage) || headless) {
+                if (damage.count == 0 || headless) {
                     SDL_UpdateTexture(tvg_texture, NULL, tvg_pixels, tw * 4);
                     uploaded += tw * th;
                 } else {
-                    const SDL_Rect r = {damage.x, damage.y, damage.w, damage.h};
-                    SDL_UpdateTexture(tvg_texture, &r,
-                                      (const Uint8 *)tvg_pixels + (size_t)r.y * tw * 4 + (size_t)r.x * 4, tw * 4);
-                    uploaded += damage.w * damage.h;
+                    for (int32_t i = 0; i < damage.count; i++) {
+                        const Clay_FrameBox b = damage.boxes[i];
+                        const SDL_Rect r = {b.x, b.y, b.w, b.h};
+                        SDL_UpdateTexture(tvg_texture, &r,
+                                          (const Uint8 *)tvg_pixels + (size_t)b.y * tw * 4 + (size_t)b.x * 4, tw * 4);
+                        uploaded += b.w * b.h;
+                    }
                 }
                 SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
                 SDL_RenderClear(renderer);
@@ -530,7 +541,7 @@ int main(int argc, char **argv)
         if (headless && bench > 0) {
             const Uint64 t0 = SDL_GetTicksNS();
             for (int i = 0; i < bench; i++) {
-                draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, (Clay_FrameBox){0, 0, 0, 0});
+                draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, (Clay_FrameRects){{{0, 0, 0, 0}}, 0});
                 if (!thorvg) SDL_FlushRenderer(renderer);
             }
             printf("%s: %.3f ms a frame (%d frames, %dx%d)\n", raster,
@@ -546,11 +557,16 @@ int main(int argc, char **argv)
             // back against the buffer — the two things the goldens cannot see: a wrong offset in a partial upload, and
             // a raster clipped to a box that does not match the frame drawn whole. Exits 1 on a difference.
             if (present_check && drew == 0 && tvg_texture) {
-                const Clay_FrameBox box = {tw / 3, th / 3, tw / 4, th / 4};
-                draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, box);
-                const SDL_Rect r = {box.x, box.y, box.w, box.h};
-                SDL_UpdateTexture(tvg_texture, &r,
-                                  (const Uint8 *)tvg_pixels + (size_t)r.y * tw * 4 + (size_t)r.x * 4, tw * 4);
+                // two rectangles at opposite corners: the region, the per-rectangle upload and the union's raster
+                Clay_FrameRects two = {{{tw / 3, th / 3, tw / 5, th / 5}}, 1};
+                Clay_FrameRectsAdd(&two, (Clay_FrameBox){tw * 4 / 5, th * 4 / 5, tw / 8, th / 8});
+                draw(thorvg, wg_target, &tvg, tvg_pixels, tw, th, &data, &cmds, two);
+                for (int32_t i = 0; i < two.count; i++) {
+                    const Clay_FrameBox b = two.boxes[i];
+                    const SDL_Rect r = {b.x, b.y, b.w, b.h};
+                    SDL_UpdateTexture(tvg_texture, &r,
+                                      (const Uint8 *)tvg_pixels + (size_t)b.y * tw * 4 + (size_t)b.x * 4, tw * 4);
+                }
                 SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
                 SDL_RenderClear(renderer);
                 SDL_RenderTexture(renderer, tvg_texture, NULL, NULL);
