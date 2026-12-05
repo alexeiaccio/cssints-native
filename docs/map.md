@@ -243,6 +243,16 @@ a wide glyph breaks a row the sink cannot know), or portable (a phone has no con
 render `%c` and scroll differently). Not here: FIGlet titles, deferred — the Hershey spike already said a data font's niche
 is a ROM-bound board at one signage size.
 
+**tui, measured** (2026-12-05). [vercel-labs/tui](https://github.com/vercel-labs/tui) is the closest outside project: a
+TypeScript terminal library, a whole frame drawn from a `view` function, the same file on Node or compiled to one native
+binary with `scriptc`. Its renderer, input layer and components are the parallel of termbox2, `terminal/tb2.c` and
+`headless/`, and its own method (200x60, medians, peak resident from `/usr/bin/time -l`) puts our C target at its native
+column — **1.9 against 1.7 ms** to the first frame, **1.75 against 3.6 MB** resident, **309 KB against 1.7 MB** — while
+its JavaScript column is what our Solid page costs on Bun: **438 ms and 307 MB** for a frame whose compute is 0.037 ms.
+Nothing is taken. The one gap it names, a width table, is already vendored in termbox2 (`tb_wcwidth`), so the upgrade is a
+call from `cells_put`/`term_measure_text` plus the wide glyph's second cell, not a port; it waits for a page that mixes
+scripts. The numbers and the reasons are in 0010.
+
 ## Where Solid runs
 
 | Target   | Solid                                                                                            |
