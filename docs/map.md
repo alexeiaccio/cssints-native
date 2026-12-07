@@ -30,6 +30,12 @@ Facts behind it:
 
 - Clay ships renderers: `SDL3`, `SDL2`, `GLES3`, `sokol`, `raylib`, `cairo`, `web`, `win32_gdi`, `terminal`,
   `termbox2` (checked 2026-10-19). SDL3 3.4.14 is installed here.
+- A desktop **headless** first frame was **88.7 ms and 54.3 MB** for a 10-command page whose raster is 0.29 ms:
+  `SDL_Init(SDL_INIT_VIDEO)` alone is **82-114 ms** on macOS, dyld's four dylibs ~9.7 ms, and TTF, the software surface
+  and ThorVG together 0.4 ms. A headless run makes no window, so it now skips the video subsystem (`--dump` **12.9 ms**,
+  **9.7 MB**; `--png` 16.7 ms; same pixels and the same p50/p95). The windowed path still pays it, as any SDL app does;
+  the in-process path is 0.7 ms, the same order as MyGo 1.0's 0.66 ms first frame, which excludes the window and the
+  process. See 0011.
 - The ESP32-S3 has no GPU, and a full 360×360 frame of esp32's `clay-test` shell — 55 render commands, a 256-element
   arena in PSRAM — measures **layout 3.1–3.3 ms, raster 16.7–19.2 ms, panel push 1.3–1.5 ms, 21.4–24.2 ms a frame**
   (board log, 2026-11-06, esp32 `f0c55f4`, the app's own `esp_timer` around `ui_frame` and around `draw_bitmap`).
