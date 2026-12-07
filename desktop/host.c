@@ -360,7 +360,10 @@ int main(int argc, char **argv)
         return 2;
     }
     const bool headless = png || expect || dump || scene;
-    if (!SDL_Init(SDL_INIT_VIDEO) || !TTF_Init()) {
+    // A headless run never creates a window: SDL's video subsystem is what a window needs, and on macOS its init is
+    // 82-114 ms of a ~90 ms one-shot frame. Plain SDL is free and TTF, the software renderer and the image writer all
+    // work on it, so the goldens, --dump and --bench skip the video init.
+    if (!SDL_Init(headless ? 0 : SDL_INIT_VIDEO) || !TTF_Init()) {
         fprintf(stderr, "init: %s\n", SDL_GetError());
         return 1;
     }
